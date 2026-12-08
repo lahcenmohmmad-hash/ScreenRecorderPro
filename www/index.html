@@ -68,8 +68,61 @@ const EN={dbl:'حرف مضاعف (مثل ll / ss)',miss:'حرف ناقص',extra:
 let S={words:[],streak:0,last:0,log:{},rate:.85,ret:.9,err:{}};
 try{Object.assign(S,JSON.parse(localStorage.getItem('sm1')||'{}'))}catch(e){}
 S.err=S.err||{};S.ret=S.ret||.9;
-const save=()=>{try{localStorage.setItem('sm1',JSON.stringify(S))}catch(e){}};
 const shuf=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+/* ===== المزامنة بين الهواتف (اختيارية – تحتاج إنترنت) ===== */
+const SYK='smsync',DEFREPO='lahcenmohmmad-hash/ScreenRecorderPro',DEFBR='sync-data',SYFILE='spellmaster-english.json',KEY='sm1';
+let SNAP={},NQ=0,STM=null,SYNCING=false,SYMSG='';
+const nq=()=>(NQ=Math.max(NQ+1,Date.now()*1000));
+const wj=w=>{const o=Object.assign({},w);delete o.u;return JSON.stringify(o)};
+const snapAll=()=>{SNAP={};S.words.forEach(w=>{SNAP[w.id]=wj(w)})};
+function stamp(){const now=Date.now(),seen=new Set();S.del=S.del||{};
+for(const w of S.words){seen.add(w.id);const j=wj(w);if(SNAP[w.id]!==j){w.u=now;SNAP[w.id]=wj(w)}}
+for(const id in SNAP)if(!seen.has(id)){S.del[id]=now;delete SNAP[id]}}
+const save=()=>{stamp();try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}schedSync()};
+S.del=S.del||{};S.words.forEach((w,i)=>{if(w.q==null)w.q=(parseInt(String(w.id).slice(0,8),36)||0)*1000+(i%1000);NQ=Math.max(NQ,w.q)});snapAll();
+const getCfg=()=>{try{return JSON.parse(localStorage.getItem(SYK)||'null')}catch(e){return null}};
+const setCfg=c=>{try{if(c)localStorage.setItem(SYK,JSON.stringify(c));else localStorage.removeItem(SYK)}catch(e){}};
+const b64e=s=>btoa(unescape(encodeURIComponent(s))),b64d=s=>decodeURIComponent(escape(atob(String(s).replace(/\s/g,''))));
+const msgOf=s=>s===401?'التوكن غير صالح أو منتهٍ':s===403?'لا صلاحية (تأكد أن التوكن يملك Contents: Read and write على المستودع)':s===404?'المستودع أو الفرع غير موجود':'خطأ '+s;
+const gh=(cfg,path,m,body)=>fetch('https://api.github.com'+path,{method:m||'GET',cache:'no-store',headers:{'Authorization':'Bearer '+cfg.t,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},body:body?JSON.stringify(body):undefined});
+async function ensureBranch(cfg){const r=await gh(cfg,`/repos/${cfg.r}/git/ref/heads/${encodeURIComponent(cfg.b)}`);if(r.ok)return;if(r.status===401||r.status===403)throw new Error(msgOf(r.status));
+const rp=await gh(cfg,`/repos/${cfg.r}`);if(!rp.ok)throw new Error(msgOf(rp.status));const def=(await rp.json()).default_branch;
+const rd=await gh(cfg,`/repos/${cfg.r}/git/ref/heads/${encodeURIComponent(def)}`);if(!rd.ok)throw new Error(msgOf(rd.status));const sha=(await rd.json()).object.sha;
+const rc=await gh(cfg,`/repos/${cfg.r}/git/refs`,'POST',{ref:'refs/heads/'+cfg.b,sha});if(!rc.ok&&rc.status!==422)throw new Error('تعذّر إنشاء فرع المزامنة ('+rc.status+')')}
+async function ghGet(cfg){const r=await gh(cfg,`/repos/${cfg.r}/contents/${encodeURI(cfg.p)}?ref=${encodeURIComponent(cfg.b)}`);
+if(r.status===404)return{sha:null,data:null};if(!r.ok)throw new Error(msgOf(r.status));const j=await r.json();let txt;
+if(j.content)txt=b64d(j.content);else{const br=await gh(cfg,`/repos/${cfg.r}/git/blobs/${j.sha}`);txt=b64d((await br.json()).content)}
+return{sha:j.sha,data:JSON.parse(txt)}}
+const ghPut=(cfg,pl,sha)=>gh(cfg,`/repos/${cfg.r}/contents/${encodeURI(cfg.p)}`,'PUT',Object.assign({message:'sync '+new Date().toISOString(),content:b64e(JSON.stringify(pl)),branch:cfg.b},sha?{sha}:{}));
+const packS=()=>({v:1,t:Date.now(),words:S.words,del:S.del,streak:S.streak,last:S.last,log:S.log,err:S.err});
+const sig=o=>JSON.stringify([(o.words||[]).map(w=>[w.id,w.u||0]),Object.entries(o.del||{}).sort(),o.streak||0,o.last||0]);
+function mergeS(R){S.del=S.del||{};const del={};for(const o of [S.del,R.del||{}])for(const id in o)del[id]=Math.max(del[id]||0,o[id]);
+const m=new Map();for(const w of [...S.words,...(R.words||[])]){const o=m.get(w.id);if(!o||(w.u||0)>(o.u||0))m.set(w.id,w)}
+for(const [id,w] of [...m])if(del[id]&&del[id]>=(w.u||0))m.delete(id);
+const cut=Date.now()-90*864e5;for(const id in del)if(del[id]<cut&&!m.has(id))delete del[id];
+S.words=[...m.values()].sort((a,b)=>(a.q||0)-(b.q||0));S.del=del;
+S.log=S.log||{};S.err=S.err||{};for(const k in (R.log||{}))S.log[k]=Math.max(S.log[k]||0,R.log[k]);for(const k in (R.err||{}))S.err[k]=Math.max(S.err[k]||0,R.err[k]);
+if((R.last||0)>(S.last||0)||((R.last||0)===(S.last||0)&&(R.streak||0)>(S.streak||0))){S.last=R.last;S.streak=R.streak}
+S.words.forEach(w=>{NQ=Math.max(NQ,w.q||0)});snapAll()}
+const upSy=()=>{const e=$('#sym');if(e)e.textContent=SYMSG};
+function afterSync(){if(tab==='w'){const wl=$('#wl');if(wl)wl.innerHTML=wlist()}else if(tab!=='m'&&!cur&&!$('#pk'))render()}
+async function syncNow(man){const cfg=getCfg();if(!cfg||SYNCING)return false;
+if(!navigator.onLine){if(man)toast('لا يوجد اتصال بالإنترنت');return false}
+SYNCING=true;SYMSG='⏳ جارٍ المزامنة…';upSy();let okk=false;
+try{for(let a=0;a<4&&!okk;a++){const g=await ghGet(cfg);if(g.data)mergeS(g.data);const pl=packS();
+if(g.data&&sig(g.data)===sig(pl)){okk=true;break}
+const r=await ghPut(cfg,pl,g.sha);if(r.ok){okk=true;break}
+if(r.status===409||r.status===422||r.status===404){if(a===0)await ensureBranch(cfg).catch(()=>{});continue}
+throw new Error(msgOf(r.status))}
+if(!okk)throw new Error('تعارض متكرر، حاول مرة أخرى')}
+catch(e){SYMSG='⚠️ تعذّرت المزامنة: '+(e.message||e);if(man)toast(SYMSG)}
+if(okk){cfg.l=Date.now();setCfg(cfg);SYMSG='✅ آخر مزامنة: الآن';try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}afterSync()}
+SYNCING=false;upSy();return okk}
+function schedSync(){if(!getCfg())return;clearTimeout(STM);STM=setTimeout(()=>syncNow(false),5000)}
+function syCard(){const c=getCfg();
+if(!c)return `<div class="card"><b>🔄 المزامنة بين الهواتف</b> <span class="mu">(اختيارية – تحتاج إنترنت)</span><div class="mu" style="font-size:13px;margin:6px 0">تحفظ كلماتك وتقدّمك على GitHub فتظهر نفسها في هاتفك الآخر، وتعود إن حذفت التطبيق ثم ثبّتّه. يبقى باقي التطبيق يعمل بدون إنترنت.</div><input id="sy_r" class="ti" style="font-size:14px;padding:8px;margin-bottom:6px" dir="ltr" value="${DEFREPO}" autocapitalize="off" autocorrect="off" spellcheck="false"><input id="sy_t" type="password" class="ti" style="font-size:14px;padding:8px;margin-bottom:8px" dir="ltr" placeholder="التوكن (github_pat_…)" autocomplete="off"><div class="row"><button class="btn" data-a="syon">ربط وبدء المزامنة</button><button class="btn g" data-a="sypaste">لصق إعدادات من هاتف آخر</button></div></div>`;
+return `<div class="card"><b>🔄 المزامنة بين الهواتف</b> <span class="mu">(مفعّلة)</span><div id="sym" class="mu" style="margin:6px 0">${SYMSG||(c.l?'آخر مزامنة: '+new Date(c.l).toLocaleString('ar'):'لم تتم مزامنة بعد')}</div><div class="mu" style="font-size:12px;direction:ltr;text-align:left">${c.r} · ${c.b}</div><div class="row" style="margin-top:8px"><button class="btn" data-a="sysync">مزامنة الآن</button><button class="btn g" data-a="sycopy">نسخ الإعدادات</button><button class="btn g" data-a="sydis" style="color:var(--bad)">فصل</button></div></div>`}
+setTimeout(()=>syncNow(false),2500);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')setTimeout(()=>syncNow(false),800)});addEventListener('online',()=>syncNow(false));
 let tab='p',ses=null,cur=null,lc=null,voice=null,lh=[],lq=[],wf='all',wsq='',PQ={m:'l',q:''};
 /* ---------- الصوت ---------- */
 const NT=()=>{const C=window.Capacitor;if(!(C&&C.nativePromise&&C.isNativePlatform&&C.isNativePlatform()))return null;return NT.p||(NT.p={speak:o=>C.nativePromise('TextToSpeech','speak',o),isLanguageSupported:o=>C.nativePromise('TextToSpeech','isLanguageSupported',o),getSupportedLanguages:()=>C.nativePromise('TextToSpeech','getSupportedLanguages',{})})};let nok=null,LANGX='en-US';
@@ -198,7 +251,7 @@ M(`<div class="card"><div class="row" style="text-align:center"><div><div class=
 <div class="card"><b>🔍 أنماط أخطائك</b>${top.length?top.map(([k,v])=>`<div>${EN[k]||k} — ${v}</div>`).join(''):'<div class="mu">لا أخطاء بعد 👌</div>'}</div>
 <div class="card"><b>🧠 نسبة التذكّر المستهدفة:</b> <span id="rv">${Math.round(S.ret*100)}%</span><br><input type="range" id="rr" min="80" max="95" value="${Math.round(S.ret*100)}" style="width:100%"><div class="mu">أعلى = مراجعات أكثر وحفظ أقوى. المعتمد 90%.</div></div>
 <div class="card"><b>الصوت:</b> ${voice?'✅ '+voice.name+(voice.localService?' (محلي – بدون إنترنت)':' ⚠️ قد يحتاج إنترنت'):'⚠️ لا يوجد صوت إنجليزي في محرك النطق – ثبّته من إعدادات الهاتف ← إخراج تحويل النص إلى كلام'}<br><br>السرعة <input type="range" id="rt" min=".4" max="1.1" step=".05" value="${S.rate}"> <button class="btn g" data-a="test">جرّب</button> <button class="btn g" data-a="diag">فحص</button><div id="dg" class="mu ltr" style="margin-top:8px;font-size:13px"></div></div>
-<div class="card row"><button class="btn g" data-a="exp">تصدير</button><button class="btn g" data-a="imp">استيراد</button><button class="btn g" data-a="rst" style="color:var(--bad)">مسح الكل</button></div><div class="mu" style="font-size:11px;text-align:center">المعاني الإنجليزية: Princeton WordNet 3.1 · المعاني العربية: koreader-dicts (en-ar وar-en) المبني على ويكاموس وArabic WordNet وPrinceton WordNet — CC BY-SA 4.0 · الشرح: Open English WordNet 2024 وArabic WordNet 4.1 (CC BY 4.0) · IPA: ipa-dict (MIT) وeSpeak NG للمولَّد (GPL-3)</div>`)}
+${syCard()}<div class="card row"><button class="btn g" data-a="exp">تصدير</button><button class="btn g" data-a="imp">استيراد</button><button class="btn g" data-a="rst" style="color:var(--bad)">مسح الكل</button></div><div class="mu" style="font-size:11px;text-align:center">المعاني الإنجليزية: Princeton WordNet 3.1 · المعاني العربية: koreader-dicts (en-ar وar-en) المبني على ويكاموس وArabic WordNet وPrinceton WordNet — CC BY-SA 4.0 · الشرح: Open English WordNet 2024 وArabic WordNet 4.1 (CC BY 4.0) · IPA: ipa-dict (MIT) وeSpeak NG للمولَّد (GPL-3)</div>`)}
 /* ---------- الأحداث ---------- */
 document.addEventListener('click',e=>{
 const nb=e.target.closest('nav button');if(nb){tab=nb.dataset.t;return render()}
@@ -226,7 +279,7 @@ case'lprev':{const L=lorder();if(L.length){const i=L.findIndex(w=>w.id===lc);lc=
 case'l2d':{const w=LW(),i0=lorder().findIndex(x=>x.id===w.id);mv(w,'d');toast('🎯 انتقلت «'+w.w+'» إلى الإملاء',()=>{w.m='l';w.k=0;save();lc=w.id;render()});const L1=lorder();if(L1.length)lc=L1[i0<L1.length?i0:0].id;render();break}
 case'add':{const m=$('#nm').value,have=new Set(S.words.map(w=>w.w));S.am=m;
 const ws=[...new Set($('#nw').value.split(/[\n,;،]+/).map(x=>x.trim().toLowerCase().replace(/[^a-z]/g,'')).filter(x=>x.length>1&&!have.has(x)))];
-ws.forEach(w=>S.words.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),w,m,due:dn(),b:0,k:0}));if(m==='l'&&ws.length)lc=S.words[S.words.length-1].id;save();toast(ws.length?`أُضيفت ${ws.length} كلمة إلى ${m==='l'?'الحفظ':'الإملاء'}`:'لا كلمات جديدة');vW();break}
+ws.forEach(w=>S.words.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),w,m,due:dn(),b:0,k:0,q:nq()}));if(m==='l'&&ws.length)lc=S.words[S.words.length-1].id;save();toast(ws.length?`أُضيفت ${ws.length} كلمة إلى ${m==='l'?'الحفظ':'الإملاء'}`:'لا كلمات جديدة');vW();break}
 case'lee2l':{const w=cur&&cur.w;if(w){mv(w,'l');w.s=null;save();toast('🧩 انتقلت «'+w.w+'» إلى الحفظ',()=>{w.m='d';save()});b.disabled=true}break}
 case'wf':wf=b.dataset.f;vW();break;
 case'allto':{const t=b.dataset.t,g=S.words.filter(x=>x.m===(t==='l'?'d':'l'));if(!g.length)break;if(confirm('نقل '+g.length+' كلمة إلى '+(t==='l'?'الحفظ':'الإملاء')+'؟')){g.forEach(x=>{x.m=t;x.k=0;x.due=dn()});save();toast('تم نقل '+g.length+' كلمة');render()}break}
@@ -241,7 +294,14 @@ case'test':say('Hello, this is a test');break;
 case'exp':{const j=JSON.stringify(S);if(NT()){navigator.clipboard.writeText(j).then(()=>toast('تم نسخ النسخة الاحتياطية – الصقها في ملاحظات'),()=>toast('تعذّر النسخ'));break}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([j],{type:'application/json'}));a.download='spellmaster-backup.json';a.click();break}
 case'imp':if(NT()){const t=prompt('الصق النسخة الاحتياطية هنا');if(t)impT(t)}else $('#fi').click();break;
 case'diag':{const T=NT();if(!T){toast('الفحص متاح داخل التطبيق فقط');break}T.getSupportedLanguages().then(r=>{const l=r.languages||[];$('#dg').textContent='اللغات الإنجليزية المتاحة: '+(l.filter(x=>/^en/i.test(x)).join(', ')||'لا توجد')+' — من أصل '+l.length}).catch(e=>{$('#dg').textContent='خطأ: '+errm(e)});break}
-case'rst':if(confirm('مسح كل الكلمات والتقدّم؟')){S={words:[],streak:0,last:0,log:{},rate:.85,ret:.9,err:{}};save();render()}break}});
+case'syon':{const r=($('#sy_r').value||'').trim(),t=($('#sy_t').value||'').trim();if(!/^[\w.-]+\/[\w.-]+$/.test(r)||t.length<20)return toast('اكتب المستودع والتوكن بشكل صحيح');
+const c={r,t,b:DEFBR,p:SYFILE},old=getCfg();b.disabled=true;b.textContent='جارٍ الربط…';
+ensureBranch(c).then(()=>{setCfg(c);return syncNow(true)}).then(ok=>{if(!ok){setCfg(old);throw new Error(SYMSG.replace('⚠️ تعذّرت المزامنة: ',''))}toast('تم ربط المزامنة ✅');vM()}).catch(e=>{toast('تعذّر الربط: '+(e.message||e));b.disabled=false;b.textContent='ربط وبدء المزامنة'});break}
+case'sypaste':{const t=prompt('الصق إعدادات المزامنة هنا');if(!t)break;try{const j=JSON.parse(b64d(t.trim().replace(/^SMSYNC1:/,'')));if(!j.r||!j.t)throw 0;const c={r:j.r,t:j.t,b:j.b||DEFBR,p:SYFILE},old=getCfg();setCfg(c);syncNow(true).then(ok=>{if(!ok)setCfg(old);toast(ok?'تم ربط المزامنة ✅':SYMSG);vM()})}catch(e){toast('إعدادات غير صالحة')}break}
+case'sycopy':{const c=getCfg();if(!c)break;navigator.clipboard.writeText('SMSYNC1:'+b64e(JSON.stringify({r:c.r,b:c.b,t:c.t}))).then(()=>toast('تم نسخ إعدادات المزامنة (فيها التوكن – لا تشاركها)'),()=>toast('تعذّر النسخ'));break}
+case'sysync':syncNow(true).then(ok=>{if(ok)toast('تمت المزامنة ✅');vM()});break;
+case'sydis':if(confirm('فصل المزامنة عن هذا الهاتف؟ (كلماتك تبقى عليه، وتبقى نسخة على GitHub)')){setCfg(null);SYMSG='';vM()}break;
+case'rst':if(confirm(getCfg()?'مسح كل الكلمات والتقدّم؟ (سيُحذف أيضاً من الهواتف المرتبطة بالمزامنة)':'مسح كل الكلمات والتقدّم؟')){S={words:[],streak:0,last:0,log:{},rate:.85,ret:.9,err:{}};save();render()}break}});
 document.addEventListener('input',e=>{const t=e.target,i=t.id;
 if(i==='rt'){S.rate=+t.value;save()}
 else if(i==='rr'){S.ret=t.value/100;$('#rv').textContent=t.value+'%';save()}
